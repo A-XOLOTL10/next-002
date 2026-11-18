@@ -4,9 +4,9 @@ import { Body, Card, Screen, useGuard } from "@/components/ui"
 import { useSession } from "@/lib/session"
 import { colors } from "@/theme"
 
-/** Admin phones: which live event this phone is checking in. */
+/** Account phones: which live event this phone is checking in (admins: any; hosts: their own). */
 export default function Events() {
-  const guard = useGuard({ adminOnly: true })
+  const guard = useGuard({ accountOnly: true })
   const session = useSession()
   if (guard) return guard
 

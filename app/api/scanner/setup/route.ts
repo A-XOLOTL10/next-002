@@ -1,6 +1,6 @@
 import type { NextRequest } from "next/server"
 import { redeemSetupCode } from "@/lib/scanner"
-import { readBody, scannerJson, text } from "@/lib/scanner-api"
+import { readBody, scannerJson, serverFailure, text } from "@/lib/scanner-api"
 import { clientIp } from "@/lib/rate-limit"
 
 /**
@@ -20,7 +20,6 @@ export async function POST(req: NextRequest) {
     if (!result.ok) return scannerJson({ message: result.message }, result.status)
     return scannerJson({ token: result.token, device: result.device })
   } catch (e) {
-    console.error("Scanner setup failed:", e)
-    return scannerJson({ message: "Something went wrong on the server. Try again." }, 500)
+    return serverFailure(req, e)
   }
 }

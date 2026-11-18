@@ -53,7 +53,7 @@ export default async function LogsPage({ searchParams }: PageProps<"/host/consol
       <div className="flex flex-wrap items-end justify-between gap-4">
         <div>
           <h1 className="text-3xl font-bold">Activity log</h1>
-          <p className="text-light-100 text-sm">Every action by the team and hosts. Kept {LOG_RETENTION_DAYS / 30} months, then deleted automatically. Times are WAT.</p>
+          <p className="text-light-100 text-sm">Every action by the team and hosts. Kept {Math.round(LOG_RETENTION_DAYS / 30)} months, then deleted automatically. Times are WAT.</p>
         </div>
         <a href={`/api/console/logs/export${exportQuery ? `?${exportQuery}` : ""}`} className="admin-button">Export CSV</a>
       </div>

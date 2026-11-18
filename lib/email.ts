@@ -289,15 +289,21 @@ export async function sendNewSignInAlert(to: string[], { name, email, place, dev
   }, { bcc: true })
 }
 
-/** To the admin (and the super admin) when a phone is linked to an admin account in the scanner app. */
-export async function sendDeviceLinkedAlert(to: string[], { name, email, device, place, at }: { name: string; email: string; device: string; place: string; at: Date }): Promise<void> {
-  await send(to, `Phone linked to ${name}'s admin account`, {
+/**
+ * When a phone signs in to an account in the scanner app: to the account owner, and for admin
+ * accounts also the super admin. `managePath`: where on the site the phone can be unlinked.
+ */
+export async function sendDeviceLinkedAlert(
+  to: string[],
+  { name, email, device, place, at, managePath }: { name: string; email: string; device: string; place: string; at: Date; managePath: string },
+): Promise<void> {
+  await send(to, `Phone signed in to ${name}'s DevEvent account`, {
     preview: `${device} can now check tickets in as ${name}.`,
-    heading: "A phone was linked to an admin account",
-    paragraphs: [`${name} (${email}) linked a phone to the DevEvent Scanner app. It can check tickets in and hand out staff passes until it's unlinked or 30 days pass.`],
+    heading: "A phone was signed in to the scanner app",
+    paragraphs: [`${name} (${email}) signed in to the DevEvent Scanner app on a phone. It can check tickets in and hand out staff passes until it's unlinked or 30 days pass.`],
     details: [["When", at.toUTCString()], ["Phone", device], ["Location", place]],
-    button: siteUrl() ? { label: "See linked phones", url: `${siteUrl()}/host/console/devices` } : undefined,
-    footnote: "If this wasn't expected, unlink the phone from the Mobile app page straight away.",
+    button: siteUrl() ? { label: "See signed-in phones", url: `${siteUrl()}${managePath}` } : undefined,
+    footnote: "If this wasn't you, unlink the phone from that page straight away and change your password.",
   }, { bcc: true })
 }
 

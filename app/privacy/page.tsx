@@ -78,6 +78,20 @@ export default function PrivacyPage() {
         </li>
       </ul>
 
+      <h3>When you use the DevEvent Scanner app</h3>
+      <ul>
+        <li>
+          For each phone signed in to the app (or set up with a staff pass): the phone&apos;s name and type, a random ID for that
+          installation of the app, the name entered on a staff pass, which event it may check in, and when it was last used.
+          Deleted when the phone is signed out or its access runs out.
+        </li>
+        <li>
+          Error reports from the app (for example, a lost connection while checking a ticket): which feature failed, the app
+          version and the phone&apos;s operating system. Emails, ticket IDs and codes are removed before they&apos;re stored, and
+          reports are deleted after 90 days.
+        </li>
+      </ul>
+
       <h3>Usage analytics</h3>
       <ul>
         <li>

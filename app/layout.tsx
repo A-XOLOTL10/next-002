@@ -80,6 +80,7 @@ export default function RootLayout({ children }: LayoutProps<"/">) {
         {/* Google, GitHub and LinkedIn sign-in reviews check that every page links to these. */}
         <footer style={{ viewTransitionName: "site-footer" }} className="text-light-200 flex flex-wrap justify-center gap-6 py-8 text-sm">
           <span>&copy; {COPYRIGHT_YEAR} DevEvent</span>
+          <Link href="/scanner-app" className="hover:underline">Scanner app</Link>
           <Link href="/privacy" className="hover:underline">Privacy Policy</Link>
           <Link href="/terms" className="hover:underline">Terms and Conditions</Link>
         </footer>

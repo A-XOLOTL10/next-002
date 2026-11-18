@@ -5,7 +5,7 @@ import { Schema, model, models, type Model, type Types } from "mongoose";
 // scanner app (an admin linking their phone, or a staff pass). Only a hash is stored, each one
 // works once, and MongoDB deletes it when it expires.
 
-export const TOKEN_PURPOSES = ["email_verify", "password_reset", "admin_invite", "login_challenge", "device_link", "staff_pass"] as const;
+export const TOKEN_PURPOSES = ["email_verify", "password_reset", "admin_invite", "login_challenge", "device_link", "staff_pass", "device_signin"] as const;
 export type TokenPurpose = (typeof TOKEN_PURPOSES)[number];
 
 export interface IOneTimeToken {

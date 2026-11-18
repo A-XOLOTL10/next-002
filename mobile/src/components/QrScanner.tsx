@@ -2,6 +2,7 @@ import { useRef } from "react"
 import { Linking, StyleSheet, Text, View } from "react-native"
 import { CameraView, useCameraPermissions } from "expo-camera"
 import { Body, Button } from "@/components/ui"
+import { reportError } from "@/lib/error-report"
 import { colors } from "@/theme"
 
 /**
@@ -32,6 +33,7 @@ export default function QrScanner({ onScan, paused, hint }: { onScan: (data: str
         style={StyleSheet.absoluteFill}
         facing="back"
         barcodeScannerSettings={{ barcodeTypes: ["qr"] }}
+        onMountError={(event) => reportError("camera", "mount_error", event.message)}
         onBarcodeScanned={
           paused
             ? undefined

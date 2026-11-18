@@ -8,7 +8,7 @@ import { Body, Button, Card, ErrorText, Screen, styles, useGuard } from "@/compo
 import { admit, lookup } from "@/lib/api"
 import { classify, normalizeTyped } from "@/lib/scan-text"
 import { useSession } from "@/lib/session"
-import type { ScanResult } from "@/lib/types"
+import { isAccountKind, type ScanResult } from "@/lib/types"
 import { colors } from "@/theme"
 
 const NEXT_SCAN_AFTER_MS = 2500
@@ -33,7 +33,7 @@ export default function Scan() {
 
   if (guard) return guard
   const { event, credential } = session
-  const isAdmin = credential?.device.kind === "admin"
+  const isAccount = isAccountKind(credential?.device.kind)
 
   const reset = () => {
     if (timer.current) clearTimeout(timer.current)
@@ -50,7 +50,11 @@ export default function Scan() {
       const answer = await lookup(credential.token, event.id, ticketCode)
       setResult(answer)
       setCode(ticketCode)
-      void Haptics.notificationAsync(answer.state === "valid" ? Haptics.NotificationFeedbackType.Success : Haptics.NotificationFeedbackType.Error)
+      void Haptics.notificationAsync(
+        answer.state === "valid" ? Haptics.NotificationFeedbackType.Success
+        : answer.state === "rate_limited" ? Haptics.NotificationFeedbackType.Warning
+        : Haptics.NotificationFeedbackType.Error,
+      )
     } catch (e) {
       setError(session.explain(e))
     } finally {
@@ -91,7 +95,13 @@ export default function Scan() {
     return (
       <Screen>
         {header}
-        <Body>{isAdmin ? "There are no live events to check in right now." : "The event on this pass isn't available. Ask your admin for a new pass."}</Body>
+        <Body>
+          {credential?.device.kind === "admin"
+            ? "There are no live events to check in right now."
+            : credential?.device.kind === "host"
+              ? "You have no live events to check in right now. Events appear here once they're approved and published."
+              : "The event on this pass isn't available. Ask for a new pass."}
+        </Body>
         <Button label="Refresh" variant="secondary" onPress={() => void session.refresh().catch(() => undefined)} />
       </Screen>
     )
@@ -113,7 +123,7 @@ export default function Scan() {
             {event.tags.vip ? `VIP: ${event.tags.vip}` : ""}
           </Body>
         )}
-        {isAdmin && session.events.length > 1 && (
+        {isAccount && session.events.length > 1 && (
           <Pressable accessibilityRole="button" onPress={() => router.push("/events")}>
             <Text style={{ color: colors.primary, fontWeight: "600", fontSize: 16 }}>Change event</Text>
           </Pressable>

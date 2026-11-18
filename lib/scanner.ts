@@ -2,13 +2,15 @@ import "server-only"
 import QRCode from "qrcode"
 import { Types } from "mongoose"
 import connectDB from "@/lib/mongodb"
-import User from "@/database/user.model"
+import User, { type IUser } from "@/database/user.model"
+import HostProfile from "@/database/host-profile.model"
 import Event from "@/database/event.model"
 import Booking from "@/database/booking.model"
 import OneTimeToken from "@/database/one-time-token.model"
 import ScannerDevice, { type DeviceKind, type IScannerDevice } from "@/database/scanner-device.model"
 import { isAdminRole } from "@/database/user.constants"
-import { TICKET_ID_PATTERN, type TicketTier } from "@/database/ticket.constants"
+import type { TicketTier } from "@/database/ticket.constants"
+import { maskEmail, ticketIdFrom } from "@/lib/ticket-codes"
 import { decryptString, randomToken, sha256, verifyTotp } from "@/lib/crypto"
 import { LIMITS, consumeAttempt } from "@/lib/rate-limit"
 import { logAction, type Actor } from "@/lib/audit"
@@ -33,7 +35,7 @@ const MINUTE = 60 * 1000
 const HOUR = 60 * MINUTE
 const LINK_CODE_MS = 5 * MINUTE
 const STAFF_PASS_MS = 10 * MINUTE
-const ADMIN_DEVICE_MS = 30 * 24 * HOUR
+const ACCOUNT_DEVICE_MS = 30 * 24 * HOUR
 const MAX_STAFF_DEVICE_MS = 72 * HOUR
 const TOUCH_THROTTLE_MS = MINUTE
 
@@ -45,22 +47,78 @@ export const STAFF_PASS_HOURS = [0, 4, 8, 12] as const
 
 const isObjectId = (value: unknown): value is string => typeof value === "string" && /^[a-f\d]{24}$/i.test(value)
 
-/** "j***@gmail.com": enough for door staff to match a person, without handing them the address. */
-export function maskEmail(email: string): string {
-  const [local, domain] = email.split("@")
-  return `${local.slice(0, 1)}***@${domain ?? ""}`
+export { maskEmail, ticketIdFrom }
+
+// ---------------------------------------------------------------- who may run a door
+
+/** Phones that belong to an account (signed in), as opposed to staff phones. */
+export const ACCOUNT_KINDS: DeviceKind[] = ["admin", "host"]
+
+const hostIsApproved = async (userId: Types.ObjectId): Promise<boolean> =>
+  (await HostProfile.findOne({ userId }).select("status").lean())?.status === "approved"
+
+/**
+ * Whether an account may check an event in (and hand out staff passes for it): an admin with
+ * their authenticator set up, any event; a verified host, only their own events.
+ */
+async function mayRunEvent(user: Pick<IUser, "_id" | "role" | "status" | "totpEnabledAt">, eventOwnerId?: Types.ObjectId): Promise<boolean> {
+  if (user.status !== "active") return false
+  if (isAdminRole(user.role)) return Boolean(user.totpEnabledAt)
+  return user.role === "host" && Boolean(eventOwnerId?.equals(user._id)) && (await hostIsApproved(user._id))
 }
 
-/** A ticket ID from whatever was scanned or typed: a /t/DEV-... link, an old ?ticket= link, or the ID itself. */
-export function ticketIdFrom(input: string): string | null {
-  const raw = (input.match(/ticket=([\w%-]+)/)?.[1] ?? input.match(/\/t\/([\w%-]+)/)?.[1] ?? input).trim()
-  let id: string
-  try {
-    id = decodeURIComponent(raw).toUpperCase()
-  } catch {
-    return null
-  }
-  return TICKET_ID_PATTERN.test(id) ? id : null
+/**
+ * Makes the phone of a signed-in admin or host (after a link code, or sign-in with 2FA in the
+ * app). Whatever this app install held before is replaced. The account owner (and for admins,
+ * the super admin) is emailed. Returns the phone's token, shown only this once.
+ */
+export async function createAccountDevice(
+  user: Pick<IUser, "_id" | "email" | "name" | "role">,
+  phone: { installHash: string; deviceName: string; platform: string },
+  ip: string,
+  how: string,
+): Promise<{ token: string; device: DeviceSummary }> {
+  const kind: DeviceKind = isAdminRole(user.role) ? "admin" : "host"
+  const token = randomToken()
+  const now = new Date()
+  const expiresAt = new Date(now.getTime() + ACCOUNT_DEVICE_MS)
+  await ScannerDevice.deleteMany({ installHash: phone.installHash })
+  const device = await ScannerDevice.create({
+    tokenHash: sha256(token),
+    installHash: phone.installHash,
+    deviceName: phone.deviceName,
+    platform: phone.platform,
+    lastSeenAt: now,
+    lastIp: ip,
+    kind,
+    userId: user._id,
+    expiresAt,
+  })
+  // Like a browser that passed full sign-in: next time on this phone, no emailed code is needed.
+  await User.updateOne({ _id: user._id }, { $addToSet: { knownDevices: phone.installHash } })
+
+  const actor: Actor = { id: user._id.toString(), email: user.email, name: user.name, role: user.role }
+  await logAction({
+    actor,
+    category: "security",
+    action: "device.linked",
+    severity: "warning",
+    summary: `${user.name} signed in to the scanner app on ${phone.deviceName} with ${how}`,
+    target: { type: "device", id: device._id.toString(), label: phone.deviceName },
+  })
+  const request = await getRequestInfo().catch(() => null)
+  const supers = kind === "admin" ? await User.find({ role: "super_admin", status: "active" }).select("email").lean() : []
+  await sendQuietly("phone linked alert", () =>
+    sendDeviceLinkedAlert([...new Set([user.email, ...supers.map((s) => s.email)])], {
+      name: user.name,
+      email: user.email,
+      device: `${phone.deviceName}${phone.platform ? ` (${phone.platform})` : ""}`,
+      place: request ? describePlace(request) : "Unknown",
+      at: now,
+      managePath: kind === "admin" ? "/host/console/devices" : "/host/settings",
+    }),
+  )
+  return { token, device: { kind, name: user.name, role: user.role, expiresAt: expiresAt.toISOString() } }
 }
 
 // ---------------------------------------------------------------- setup codes
@@ -98,20 +156,26 @@ export async function createDeviceLinkCode(admin: Actor, totpCode: string): Prom
 
 type StaffPassMeta = { eventId: string; label: string; deviceExpiresAt: string; issuerName: string }
 
-/** A one-time QR code that turns a staff member's phone into a scanner for one event. */
+/**
+ * A one-time QR code that turns a staff member's phone into a scanner for one event. Admins can
+ * make one for any live event; a verified host only for their own events.
+ */
 export async function createStaffPass(
   issuer: Actor,
   { eventId, label, hours }: { eventId: string; label: string; hours: number },
 ): Promise<{ ok: true; code: SetupCode; deviceExpiresAt: string; eventTitle: string } | { ok: false; message: string }> {
-  if (issuer.role !== "super_admin" && issuer.role !== "supra_admin") return { ok: false, message: "Only admins can hand out staff passes." }
   const name = label.trim().replace(/\s+/g, " ")
   if (name.length < 2 || name.length > 60) return { ok: false, message: "Enter who will use the phone (2 to 60 characters), e.g. \"Gate A, Tunde\"." }
   if (!(STAFF_PASS_HOURS as readonly number[]).includes(hours)) return { ok: false, message: "Choose how long the pass lasts." }
-  if (!isObjectId(eventId)) return { ok: false, message: "Choose an event." }
+  if (!isObjectId(eventId) || !isObjectId(issuer.id)) return { ok: false, message: "Choose an event." }
 
   await connectDB()
-  const event = await Event.findById(eventId).select("title status endsAt hideAt").lean()
+  const [event, account] = await Promise.all([
+    Event.findById(eventId).select("title status endsAt hideAt ownerId").lean(),
+    User.findById(issuer.id).select("role status totpEnabledAt").lean(),
+  ])
   if (!event || event.status !== "published") return { ok: false, message: "That event isn't live." }
+  if (!account || !(await mayRunEvent(account, event.ownerId))) return { ok: false, message: "You can only give staff passes for events you run." }
   const now = Date.now()
   if (event.hideAt && event.hideAt.getTime() <= now) return { ok: false, message: "That event is over." }
   if (!(await consumeAttempt(`staff-pass:${issuer.id}`, LIMITS.staffPass, { failClosed: true }))) {
@@ -182,11 +246,11 @@ export async function redeemSetupCode(
 
   const installHash = sha256(phone.installId)
   // Checked before the pass is used up, so a refused phone doesn't waste it.
-  if (kind === "staff" && (await ScannerDevice.exists({ installHash, kind: "admin", expiresAt: { $gt: new Date() } }))) {
+  if (kind === "staff" && (await ScannerDevice.exists({ installHash, kind: { $in: ACCOUNT_KINDS }, expiresAt: { $gt: new Date() } }))) {
     return {
       ok: false,
       status: 409,
-      message: "This phone is linked to an admin account, so it can't be used as a staff scanner. Use another phone, or unlink the admin account in the app first.",
+      message: "This phone is signed in to an admin or host account, so it can't be used as a staff scanner. Use another phone, or sign the account out in the app first.",
     }
   }
 
@@ -196,46 +260,25 @@ export async function redeemSetupCode(
   if (!record) return expired
 
   const issuer = await User.findById(record.userId).select("email name role status totpEnabledAt").lean()
-  if (!issuer || issuer.status !== "active" || !isAdminRole(issuer.role) || !issuer.totpEnabledAt) return expired
-
-  const token = randomToken()
-  const now = new Date()
-  const request = await getRequestInfo().catch(() => null)
-  const base = { tokenHash: sha256(token), installHash, deviceName, platform, lastSeenAt: now, lastIp: ip }
-  const issuerActor: Actor = { id: issuer._id.toString(), email: issuer.email, name: issuer.name, role: issuer.role }
+  if (!issuer || issuer.status !== "active") return expired
 
   if (kind === "admin") {
-    // This app install held something else before (an older link, or a staff pass): replaced.
-    await ScannerDevice.deleteMany({ installHash })
-    const expiresAt = new Date(now.getTime() + ADMIN_DEVICE_MS)
-    const device = await ScannerDevice.create({ ...base, kind, userId: issuer._id, expiresAt })
-    await logAction({
-      actor: issuerActor,
-      category: "security",
-      action: "device.linked",
-      severity: "warning",
-      summary: `${issuer.name} linked a phone (${deviceName}) to the scanner app`,
-      target: { type: "device", id: device._id.toString(), label: deviceName },
-    })
-    const supers = await User.find({ role: "super_admin", status: "active" }).select("email").lean()
-    await sendQuietly("phone linked alert", () =>
-      sendDeviceLinkedAlert([...new Set([issuer.email, ...supers.map((s) => s.email)])], {
-        name: issuer.name,
-        email: issuer.email,
-        device: `${deviceName}${platform ? ` (${platform})` : ""}`,
-        place: request ? describePlace(request) : "Unknown",
-        at: now,
-      }),
-    )
-    return { ok: true, token, device: { kind, name: issuer.name, role: issuer.role, expiresAt: expiresAt.toISOString() } }
+    if (!isAdminRole(issuer.role) || !issuer.totpEnabledAt) return expired
+    const linked = await createAccountDevice(issuer, { installHash, deviceName, platform }, ip, "a link code from the website")
+    return { ok: true, ...linked }
   }
 
   const meta = record.meta as StaffPassMeta | undefined
   if (!meta || !isObjectId(meta.eventId)) return expired
-  const event = await Event.findById(meta.eventId).select("title status hideAt").lean()
+  const now = new Date()
+  const event = await Event.findById(meta.eventId).select("title status hideAt ownerId").lean()
   if (!event || event.status !== "published" || (event.hideAt && event.hideAt <= now)) {
     return { ok: false, status: 410, message: "The event on this pass isn't running any more." }
   }
+  if (!(await mayRunEvent(issuer, event.ownerId))) return expired
+  const token = randomToken()
+  const base = { tokenHash: sha256(token), installHash, deviceName, platform, lastSeenAt: now, lastIp: ip }
+  const issuerActor: Actor = { id: issuer._id.toString(), email: issuer.email, name: issuer.name, role: issuer.role }
   await ScannerDevice.deleteMany({ installHash, kind: "staff" })
   const expiresAt = new Date(meta.deviceExpiresAt)
   const device = await ScannerDevice.create({
@@ -266,7 +309,7 @@ export async function redeemSetupCode(
 export type ScannerContext = {
   device: IScannerDevice
   kind: DeviceKind
-  /** Who the activity log names. A staff phone is logged as its staff member, under the admin who issued it. */
+  /** Who the activity log names. A staff phone is logged as its staff member, under whoever issued it. */
   actor: Actor
   summary: DeviceSummary
 }
@@ -280,17 +323,24 @@ export async function authenticateDevice(authorization: string | null, ip: strin
   const device = await ScannerDevice.findOne({ tokenHash: sha256(token) }).lean()
   if (!device || device.expiresAt.getTime() <= Date.now()) return null
 
-  // The account behind the phone is checked on every request: suspending or removing an admin
-  // (or demoting them) cuts off their phone and every staff phone they issued, immediately.
-  const owner = await User.findById(device.kind === "admin" ? device.userId : device.issuedBy).select("email name role status totpEnabledAt").lean()
-  const ownerOk = owner && owner.status === "active" && isAdminRole(owner.role) && owner.totpEnabledAt
+  // The account behind the phone is checked on every request: suspending or removing an admin or
+  // host (or changing their role, or a host losing verification) cuts off their phone and every
+  // staff phone they issued, immediately.
+  const isAccount = device.kind !== "staff"
+  const owner = await User.findById(isAccount ? device.userId : device.issuedBy).select("email name role status totpEnabledAt").lean()
+  let ownerOk = false
   let eventTitle: string | undefined
-  if (device.kind === "staff") {
-    const event = device.eventId ? await Event.findById(device.eventId).select("title status").lean() : null
+  if (owner && isAccount) {
+    ownerOk =
+      owner.status === "active" &&
+      (device.kind === "admin" ? isAdminRole(owner.role) && Boolean(owner.totpEnabledAt) : owner.role === "host" && (await hostIsApproved(owner._id)))
+  } else if (owner) {
+    const event = device.eventId ? await Event.findById(device.eventId).select("title status ownerId").lean() : null
     if (!event || event.status !== "published") return null
     eventTitle = event.title
+    ownerOk = await mayRunEvent(owner, event.ownerId)
   }
-  if (!ownerOk) {
+  if (!owner || !ownerOk) {
     await ScannerDevice.deleteOne({ _id: device._id })
     return null
   }
@@ -300,12 +350,12 @@ export async function authenticateDevice(authorization: string | null, ip: strin
   }
 
   const ownerActor = { id: owner._id.toString(), email: owner.email, role: owner.role }
-  return device.kind === "admin"
+  return isAccount
     ? {
         device,
-        kind: "admin",
+        kind: device.kind,
         actor: { ...ownerActor, name: owner.name },
-        summary: { kind: "admin", name: owner.name, role: owner.role, expiresAt: device.expiresAt.toISOString() },
+        summary: { kind: device.kind, name: owner.name, role: owner.role, expiresAt: device.expiresAt.toISOString() },
       }
     : {
         device,
@@ -349,10 +399,10 @@ export type ScannerEvent = {
   stats: { tickets: number; checkedIn: number; vip: number; vipCheckedIn: number }
 }
 
-/** Live events that can still be checked in (the next ones first). */
-export async function liveEventsForScanning(limit = 40): Promise<{ id: string; title: string; date: string; location: string }[]> {
+/** Live events that can still be checked in (the next ones first); only one host's when `ownerId` is given. */
+export async function liveEventsForScanning(limit = 40, ownerId?: Types.ObjectId | string): Promise<{ id: string; title: string; date: string; location: string }[]> {
   await connectDB()
-  const events = await Event.find({ status: "published", $or: [{ hideAt: { $gt: new Date() } }, { hideAt: { $exists: false } }] })
+  const events = await Event.find({ status: "published", ...(ownerId ? { ownerId } : {}), $or: [{ hideAt: { $gt: new Date() } }, { hideAt: { $exists: false } }] })
     .sort({ startsAt: 1 })
     .limit(limit)
     .select("title date location")
@@ -360,9 +410,12 @@ export async function liveEventsForScanning(limit = 40): Promise<{ id: string; t
   return events.map((e) => ({ id: e._id.toString(), title: e.title, date: e.date, location: e.location }))
 }
 
-/** Events this phone may scan, with live counts: every live event for an admin, its one event for staff. */
+/** Events this phone may scan, with live counts: every live event for an admin, the host's own for a host, its one event for staff. */
 export async function scannerEvents(ctx: ScannerContext): Promise<ScannerEvent[]> {
-  const ids = ctx.kind === "staff" ? [ctx.device.eventId] : (await liveEventsForScanning()).map((e) => new Types.ObjectId(e.id))
+  const ids =
+    ctx.kind === "staff"
+      ? [ctx.device.eventId]
+      : (await liveEventsForScanning(40, ctx.kind === "host" ? ctx.device.userId : undefined)).map((e) => new Types.ObjectId(e.id))
   const events = await Event.find({ _id: { $in: ids }, status: "published" })
     .sort({ startsAt: 1 })
     .select("+doorTags title date time timezone venue location")
@@ -395,7 +448,8 @@ export async function scannerEvents(ctx: ScannerContext): Promise<ScannerEvent[]
   })
 }
 
-export type ScanState = "valid" | "admitted" | "used" | "unconfirmed" | "wrong_event" | "not_found" | "over"
+/** "rate_limited": the phone hit its scan limit; the ticket was NOT checked, so it says nothing about the guest. */
+export type ScanState = "valid" | "admitted" | "used" | "unconfirmed" | "wrong_event" | "not_found" | "over" | "rate_limited"
 
 export type ScanResult = {
   state: ScanState
@@ -404,7 +458,7 @@ export type ScanResult = {
   tier?: TicketTier
   /** What to hand this guest ("Gold wristband"), from the event's door tags. */
   tag?: string
-  /** Full address for admins, masked for staff phones. */
+  /** Full address for admin and host phones, masked for staff phones. */
   email?: string
   checkedInAt?: string
   checkedInBy?: string
@@ -416,7 +470,7 @@ async function inspect(ctx: ScannerContext, eventId: string, input: string) {
     return { result: { state: "wrong_event", message: "This phone can't check in that event." } satisfies ScanResult }
   }
   if (!(await consumeAttempt(`scanner-scan:${ctx.device._id}`, LIMITS.scannerScan, { failClosed: true }))) {
-    return { result: { state: "not_found", message: "Too many scans from this phone in the last hour. Wait a little, then try again." } satisfies ScanResult }
+    return { result: { state: "rate_limited", message: "This phone has scanned too many tickets in the last hour, so this one wasn't checked. Wait a little and scan it again, or use another phone." } satisfies ScanResult }
   }
   const ticketId = ticketIdFrom(input)
   if (!ticketId) return { result: { state: "not_found", message: "That isn't a DevEvent ticket." } satisfies ScanResult }
@@ -424,8 +478,12 @@ async function inspect(ctx: ScannerContext, eventId: string, input: string) {
   const booking = await Booking.findOne({ ticketId }).lean()
   if (!booking) return { result: { state: "not_found", ticketId, message: "No ticket with this ID. It may have been cancelled." } satisfies ScanResult }
 
-  const event = await Event.findById(eventId).select("+doorTags title status hideAt").lean()
+  const event = await Event.findById(eventId).select("+doorTags title status hideAt ownerId").lean()
   if (!event) return { result: { state: "wrong_event", message: "This event no longer exists." } satisfies ScanResult }
+  // A host's phone only works for the host's own events.
+  if (ctx.kind === "host" && !event.ownerId?.equals(ctx.device.userId)) {
+    return { result: { state: "wrong_event", message: "This phone can't check in that event." } satisfies ScanResult }
+  }
 
   const tier: TicketTier = booking.tier === "vip" ? "vip" : "regular"
   const shown: ScanResult = {
@@ -434,7 +492,8 @@ async function inspect(ctx: ScannerContext, eventId: string, input: string) {
     ticketId,
     tier,
     tag: event.doorTags?.[tier] || undefined,
-    email: ctx.kind === "admin" ? booking.email : maskEmail(booking.email),
+    // Account holders see their attendees' addresses (as on the website); staff phones don't.
+    email: ctx.kind === "staff" ? maskEmail(booking.email) : booking.email,
     checkedInAt: booking.checkedInAt?.toISOString(),
     checkedInBy: booking.checkedInBy?.name,
   }
@@ -463,7 +522,7 @@ export async function admitTicket(ctx: ScannerContext, eventId: string, input: s
 
   const admitted = await Booking.findOneAndUpdate(
     { _id: booking._id, eventId: event._id, status: "confirmed", checkedInAt: { $exists: false } },
-    { $set: { checkedInAt: new Date(), checkedInBy: { kind: ctx.kind === "admin" ? "admin_device" : "staff_device", name: ctx.actor.name, deviceId: ctx.device._id } } },
+    { $set: { checkedInAt: new Date(), checkedInBy: { kind: `${ctx.kind}_device` as const, name: ctx.actor.name, deviceId: ctx.device._id } } },
     { returnDocument: "after" },
   ).lean()
 
@@ -493,7 +552,7 @@ export type DeviceRow = {
   kind: DeviceKind
   deviceName: string
   platform?: string
-  /** Admin phones: whose. Staff phones: the staff member. */
+  /** Admin and host phones: whose. Staff phones: the staff member. */
   name: string
   eventId?: string
   eventTitle?: string
@@ -505,15 +564,32 @@ export type DeviceRow = {
   canRevoke: boolean
 }
 
+/** The live events a host runs (for which staff phones they may see and sign out). */
+const hostEventIds = async (viewer: Actor): Promise<Types.ObjectId[]> =>
+  viewer.role === "host" && isObjectId(viewer.id) ? (await Event.find({ ownerId: viewer.id }).select("_id").lean()).map((e) => e._id) : []
+
+/** Whether `viewer` may sign this phone out. Account phones: their owner, or the super admin. */
+function mayRevoke(viewer: Actor, device: Pick<IScannerDevice, "kind" | "userId" | "issuedBy" | "eventId">, ownEvents: Types.ObjectId[]): boolean {
+  if (device.kind !== "staff") return viewer.role === "super_admin" || device.userId?.toString() === viewer.id
+  if (viewer.role === "super_admin" || viewer.role === "supra_admin") return true
+  return device.issuedBy?.toString() === viewer.id || ownEvents.some((id) => device.eventId?.equals(id))
+}
+
 /**
- * Phones a team member can see: the super admin sees every phone; a supra admin sees their own
- * phones and every staff phone (any admin may need to cut off a lost staff phone at the door).
+ * Phones someone can see: the super admin sees every phone; a supra admin their own phones and
+ * every staff phone (any admin may need to cut off a lost staff phone at the door); a host their
+ * own phones and the staff phones at their events.
  */
 export async function listDevices(viewer: Actor, { eventId, kind }: { eventId?: string; kind?: DeviceKind } = {}): Promise<DeviceRow[]> {
   await connectDB()
   const isSuper = viewer.role === "super_admin"
+  const ownEvents = await hostEventIds(viewer)
   const filter: Record<string, unknown> = { expiresAt: { $gt: new Date() } }
-  if (!isSuper) filter.$or = [{ kind: "staff" }, { kind: "admin", userId: viewer.id }]
+  if (viewer.role === "host") {
+    filter.$or = [{ kind: "host", userId: viewer.id }, { kind: "staff", issuedBy: viewer.id }, { kind: "staff", eventId: { $in: ownEvents } }]
+  } else if (!isSuper) {
+    filter.$or = [{ kind: "staff" }, { kind: { $in: ACCOUNT_KINDS }, userId: viewer.id }]
+  }
   if (eventId && isObjectId(eventId)) filter.eventId = eventId
   if (kind) filter.kind = kind
   const devices = await ScannerDevice.find(filter).sort({ kind: 1, createdAt: -1 }).limit(300).lean()
@@ -525,25 +601,25 @@ export async function listDevices(viewer: Actor, { eventId, kind }: { eventId?: 
     kind: d.kind,
     deviceName: d.deviceName,
     platform: d.platform || undefined,
-    name: d.kind === "admin" ? (users.find((u) => u._id.equals(d.userId))?.name ?? "Admin") : (d.label ?? "Staff"),
+    name: d.kind === "staff" ? (d.label ?? "Staff") : (users.find((u) => u._id.equals(d.userId))?.name ?? "Account"),
     eventId: d.eventId?.toString(),
     eventTitle: events.find((e) => d.eventId && e._id.equals(d.eventId))?.title,
     issuedBy: d.issuedByName,
     lastSeenAt: d.lastSeenAt.toISOString(),
     expiresAt: d.expiresAt.toISOString(),
     createdAt: d.createdAt.toISOString(),
-    canRevoke: d.kind === "staff" || isSuper || d.userId?.toString() === viewer.id,
+    canRevoke: mayRevoke(viewer, d, ownEvents),
   }))
 }
 
-/** Unlinks one phone. Staff phones: any admin. Admin phones: their owner or the super admin. */
+/** Unlinks one phone (see mayRevoke for who may). */
 export async function revokeDevice(viewer: Actor, deviceId: string): Promise<{ ok: boolean; message?: string }> {
   if (!isObjectId(deviceId)) return { ok: false, message: "Unknown phone." }
   await connectDB()
   const device = await ScannerDevice.findById(deviceId).lean()
   if (!device) return { ok: false, message: "That phone is already unlinked." }
-  if (device.kind === "admin" && viewer.role !== "super_admin" && device.userId?.toString() !== viewer.id) {
-    return { ok: false, message: "Only the super admin can unlink another admin's phone." }
+  if (!mayRevoke(viewer, device, await hostEventIds(viewer))) {
+    return { ok: false, message: device.kind === "staff" ? "You can only sign out staff phones at your own events." : "Only the super admin can unlink someone else's phone." }
   }
   await ScannerDevice.deleteOne({ _id: device._id })
   await logAction({
@@ -551,7 +627,7 @@ export async function revokeDevice(viewer: Actor, deviceId: string): Promise<{ o
     category: "security",
     action: "device.revoked",
     severity: "warning",
-    summary: `${viewer.name} unlinked ${device.kind === "staff" ? `${device.label}'s staff phone` : "an admin phone"} (${device.deviceName})`,
+    summary: `${viewer.name} unlinked ${device.kind === "staff" ? `${device.label}'s staff phone` : `a ${device.kind} phone`} (${device.deviceName})`,
     target: { type: "device", id: deviceId, label: device.label ?? device.deviceName },
   })
   return { ok: true }

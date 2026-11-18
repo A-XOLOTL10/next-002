@@ -3,13 +3,15 @@ import { AppState } from "react-native"
 import { ApiError, fetchMe, unlink } from "@/lib/api"
 import { confirmOwner } from "@/lib/lock"
 import { clearCredential, loadCredential, saveCredential } from "@/lib/storage"
-import type { Credential, ScannerEvent } from "@/lib/types"
+import { reportError, sendSavedCrash } from "@/lib/error-report"
+import { isAccountKind, type Credential, type ScannerEvent } from "@/lib/types"
 
 // The phone's state, shared by every screen: its credential, the events it can check in, which
-// event is selected, and (admin phones only) whether admin access is unlocked.
+// event is selected, and (account phones only) whether account access is unlocked.
 //
-// Admin phones lock when the app starts and after a minute in the background; unlocking takes
-// the phone owner's fingerprint, face or passcode. Staff phones never lock: they only scan.
+// Admin and host phones lock when the app starts and after a minute in the background;
+// unlocking takes the phone owner's fingerprint, face or passcode. Staff phones never lock:
+// they only scan.
 
 const RELOCK_AFTER_MS = 60 * 1000
 
@@ -79,7 +81,13 @@ export function SessionProvider({ children }: { children: ReactNode }) {
   // Start-up: read the saved credential and check it with the server.
   useEffect(() => {
     void (async () => {
-      const saved = await loadCredential()
+      void sendSavedCrash()
+      let saved: Credential | null = null
+      try {
+        saved = await loadCredential()
+      } catch (e) {
+        reportError("startup", "storage_error", e)
+      }
       if (!saved || new Date(saved.device.expiresAt).getTime() <= Date.now()) {
         if (saved) await clearCredential()
         setNotice(saved ? "This phone's access ran out. Set it up again." : null)
@@ -87,7 +95,7 @@ export function SessionProvider({ children }: { children: ReactNode }) {
         return
       }
       setCredential(saved)
-      setLocked(saved.device.kind === "admin")
+      setLocked(isAccountKind(saved.device.kind))
       setStatus("ready")
       try {
         await load(saved)
@@ -98,7 +106,7 @@ export function SessionProvider({ children }: { children: ReactNode }) {
     })()
   }, [load, forget])
 
-  // Admin phones lock again after a minute in the background.
+  // Account phones lock again after a minute in the background.
   useEffect(() => {
     const subscription = AppState.addEventListener("change", (state) => {
       if (state === "background" || state === "inactive") {
@@ -117,7 +125,7 @@ export function SessionProvider({ children }: { children: ReactNode }) {
       credential,
       events,
       event: events.find((e) => e.id === eventId) ?? null,
-      locked: credential?.device.kind === "admin" && locked,
+      locked: isAccountKind(credential?.device.kind) && locked,
       notice,
       selectEvent: setEventId,
       refresh: async () => {
@@ -133,13 +141,13 @@ export function SessionProvider({ children }: { children: ReactNode }) {
         await saveCredential(next)
         setCredential(next)
         setNotice(null)
-        // The admin just proved they own the phone (see the link screen), so it starts unlocked.
+        // The owner just proved it's their phone (sign-in and link screens), so it starts unlocked.
         setLocked(false)
         setStatus("ready")
         await load(next).catch(() => undefined)
       },
       unlock: async () => {
-        const ok = await confirmOwner("Unlock DevEvent admin access")
+        const ok = await confirmOwner("Unlock DevEvent account access")
         if (ok) setLocked(false)
         return ok
       },

@@ -34,8 +34,9 @@ async function readState(): Promise<OAuthState | null> {
 export async function GET(req: NextRequest, ctx: RouteContext<"/api/oauth/[provider]/callback">) {
     const { provider } = await ctx.params;
     const params = req.nextUrl.searchParams;
-    const fail = (code: string, message?: string) =>
-        redirect(`/host/login?error=${code}${message ? `&message=${encodeURIComponent(message.slice(0, 200))}` : ""}`);
+    // Only a short code goes in the address; the login page shows fixed text for it, so a crafted
+    // link can't put words of its choosing on the sign-in page.
+    const fail = (code: string) => redirect(`/host/login?error=${code}`);
 
     if (!isOAuthProvider(provider)) fail("provider_unavailable");
     const saved = await readState();
@@ -57,6 +58,6 @@ export async function GET(req: NextRequest, ctx: RouteContext<"/api/oauth/[provi
         return fail("provider_failed");
     }
 
-    if (result.ok === false) return fail("refused", result.error);
+    if (result.ok === false) return fail(result.code ?? "refused");
     redirect(result.redirectTo);
 }

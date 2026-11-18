@@ -6,5 +6,7 @@
       "@/*": ["./src/*"]
     }
   },
-  "include": ["**/*.ts", "**/*.tsx", ".expo/types/**/*.ts", "expo-env.d.ts"]
+  "include": ["**/*.ts", "**/*.tsx", ".expo/types/**/*.ts", "expo-env.d.ts"],
+  // The unit tests run from the project root with Vitest (npm test there), not in the app build.
+  "exclude": ["node_modules", "tests"]
 }

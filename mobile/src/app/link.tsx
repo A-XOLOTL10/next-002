@@ -44,7 +44,7 @@ export default function Link() {
       return
     }
     if (scanned.kind !== kind) {
-      setError(kind === "admin" ? "That's a staff pass, not an admin link code. Go back and choose \"I'm door staff\"." : "That's an admin link code. Admin phones can't be staff phones: go back and choose \"I'm an admin\" if this is your phone.")
+      setError(kind === "admin" ? "That's a staff pass, not an admin link code. Go back and choose \"I'm door staff\"." : "That's an admin link code. Account phones can't be staff phones: go back and sign in if this is your phone.")
       void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error)
       return
     }
@@ -75,7 +75,7 @@ export default function Link() {
       <Body muted>
         {kind === "admin"
           ? "Scan the code on the website's Mobile app page (Console, then Mobile app). It works once and only for 5 minutes."
-          : "Scan the staff pass your admin shows you. It works once and only for 10 minutes."}
+          : "Scan the staff pass your admin or host shows you. It works once and only for 10 minutes."}
       </Body>
       <QrScanner onScan={(data) => void handleScan(data)} paused={busy} hint={busy ? "Setting up..." : "Point at the setup code"} />
       <ErrorText message={error} />

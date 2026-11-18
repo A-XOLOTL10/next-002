@@ -22,7 +22,7 @@ export interface IBooking {
   /** When the ticket's QR code was scanned at the door. A ticket can only be used once. */
   checkedInAt?: Date;
   /** Who admitted it: a signed-in account on the website, or a phone running the scanner app. */
-  checkedInBy?: { kind: "web" | "admin_device" | "staff_device"; name: string; deviceId?: Types.ObjectId };
+  checkedInBy?: { kind: "web" | "admin_device" | "host_device" | "staff_device"; name: string; deviceId?: Types.ObjectId };
   /** "vip" when the email is on the event's VIP list. Older bookings have no value: regular. */
   tier?: TicketTier;
   source?: BookingSource;
@@ -71,7 +71,7 @@ const BookingSchema = new Schema<IBooking>(
     confirmedAt: { type: Date },
     checkedInAt: { type: Date },
     checkedInBy: new Schema(
-      { kind: { type: String, enum: ["web", "admin_device", "staff_device"] }, name: String, deviceId: Schema.Types.ObjectId },
+      { kind: { type: String, enum: ["web", "admin_device", "host_device", "staff_device"] }, name: String, deviceId: Schema.Types.ObjectId },
       { _id: false },
     ),
     tier: { type: String, enum: TICKET_TIERS, default: "regular" },

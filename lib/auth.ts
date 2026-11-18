@@ -209,9 +209,12 @@ export async function signOutEverywhere(userId: string, exceptSessionId?: string
 
 // ---------------------------------------------------------------- signing in
 
+/** Short codes for failures that redirect to the login page (?error=...), which maps them to fixed text. */
+export type SignInErrorCode = "unverified_email" | "suspended" | "closed" | "invite_pending" | "verify_failed" | "refused"
+
 export type SignInResult =
   | { ok: true; redirectTo: string }
-  | { ok: false; error: string; unverifiedEmail?: string }
+  | { ok: false; error: string; unverifiedEmail?: string; code?: SignInErrorCode }
   | { ok: "challenge"; redirectTo: string }
 
 /** Where to go after signing in: a safe /host path from ?next=, else by role. */
@@ -300,7 +303,41 @@ export async function signInWithPassword(rawEmail: string, password: string, nex
   }
 }
 
-type ChallengeStep = "totp" | "email"
+export type ChallengeStep = "totp" | "email"
+
+/**
+ * Checks the code for one sign-in step. Shared by website sign-in and the scanner app, so both
+ * have exactly the same second factor:
+ * - "totp": the authenticator code (each 30-second code works once), or one of the backup codes
+ *   (each works once: it's removed when used, for a lost phone);
+ * - "email": the 6-digit code that was emailed for this sign-in (`emailCodeHash`).
+ */
+export async function checkSecondFactor(
+  user: Pick<IUser, "_id" | "email" | "name" | "role" | "totpSecretEncrypted" | "totpLastUsedStep">,
+  step: ChallengeStep,
+  rawCode: string,
+  emailCodeHash?: string,
+): Promise<boolean> {
+  const code = rawCode.trim()
+  if (step === "email") return Boolean(emailCodeHash) && /^\d{6}$/.test(code) && safeEqual(sha256(code), emailCodeHash!)
+  if (!user.totpSecretEncrypted) return false
+
+  const matchedStep = verifyTotp(decryptString(user.totpSecretEncrypted), code, user.totpLastUsedStep)
+  if (matchedStep !== null) {
+    // Only moves forward, so this exact code can't be replayed within its 30 seconds.
+    const claimed = await User.updateOne(
+      { _id: user._id, $or: [{ totpLastUsedStep: { $exists: false } }, { totpLastUsedStep: { $lt: matchedStep } }] },
+      { $set: { totpLastUsedStep: matchedStep } },
+    )
+    return claimed.modifiedCount === 1
+  }
+  const hash = sha256(normalizeBackupCode(code))
+  const used = await User.updateOne({ _id: user._id, backupCodeHashes: hash }, { $pull: { backupCodeHashes: hash } })
+  if (used.modifiedCount !== 1) return false
+  await logAction({ actor: { id: user._id.toString(), email: user.email, name: user.name, role: user.role }, category: "security", action: "auth.backup_code_used", severity: "warning", summary: `${user.name} signed in with a backup code` })
+  return true
+}
+
 type ChallengeMeta = {
   steps: ChallengeStep[]
   deviceHash: string
@@ -361,14 +398,14 @@ export async function completeSignIn(user: IUser, { method, next }: { method: st
         await sendLoginCode(user.email, { name: user.name, code, place: describePlace(info), device: describeDevice(info.userAgent) })
       } catch (e) {
         console.error("Sign-in code email failed:", e)
-        return { ok: false, error: "We couldn't email your sign-in code. Please try again in a minute." }
+        return { ok: false, error: "We couldn't email your sign-in code. Please try again in a minute.", code: "verify_failed" }
       }
     } else if (process.env.NODE_ENV !== "production") {
       console.warn(`[dev] SMTP isn't configured. Sign-in code for ${user.email}: ${code}`)
     } else {
       // Fail closed: without email there's no way to check an unusual admin sign-in.
       console.error("Admin sign-in refused: a code is needed but SMTP isn't configured.")
-      return { ok: false, error: "We couldn't verify this sign-in. Please contact the site owner." }
+      return { ok: false, error: "We couldn't verify this sign-in. Please contact the site owner.", code: "verify_failed" }
     }
   }
 
@@ -406,61 +443,43 @@ export async function verifyChallenge(rawCode: string): Promise<SignInResult> {
   if (!handle) return expired
 
   await connectDB()
-  const record = await OneTimeToken.findOne({ tokenHash: sha256(handle), purpose: "login_challenge", expiresAt: { $gt: new Date() } })
-  const meta = record?.meta as ChallengeMeta | undefined
-  if (!record || !meta?.steps.length) {
+  const live = { tokenHash: sha256(handle), purpose: "login_challenge" as const, expiresAt: { $gt: new Date() } }
+  // Each check claims an attempt BEFORE the code is looked at, in one atomic update, so parallel
+  // requests can't all slip in under the limit and try many codes at once.
+  const record = await OneTimeToken.findOneAndUpdate({ ...live, attempts: { $lt: MAX_CHALLENGE_TRIES } }, { $inc: { attempts: 1 } }, { returnDocument: "after" }).lean()
+  if (!record) {
+    const usedUp = await OneTimeToken.findOneAndDelete(live).lean()
+    jar.delete(CHALLENGE_COOKIE)
+    return usedUp ? { ok: false, error: "Too many wrong codes. Please sign in again." } : expired
+  }
+  const meta = record.meta as ChallengeMeta | undefined
+  if (!meta?.steps.length) {
     jar.delete(CHALLENGE_COOKIE)
     return expired
-  }
-  if (record.attempts >= MAX_CHALLENGE_TRIES) {
-    await record.deleteOne()
-    jar.delete(CHALLENGE_COOKIE)
-    return { ok: false, error: "Too many wrong codes. Please sign in again." }
   }
 
   const user = await User.findById(record.userId).select("+totpSecretEncrypted +totpLastUsedStep +backupCodeHashes").lean()
   if (!user || user.status !== "active") return expired
 
   const step = meta.steps[0]
-  const code = rawCode.trim()
-  let passed = false
-
-  if (step === "totp" && user.totpSecretEncrypted) {
-    const matchedStep = verifyTotp(decryptString(user.totpSecretEncrypted), code, user.totpLastUsedStep)
-    if (matchedStep !== null) {
-      // Remember the step, so this exact code can't be replayed within its 30 seconds.
-      await User.updateOne({ _id: user._id }, { $set: { totpLastUsedStep: matchedStep } })
-      passed = true
-    } else {
-      // A backup code instead (lost phone). Each works once: it's removed when used.
-      const hash = sha256(normalizeBackupCode(code))
-      const used = await User.updateOne({ _id: user._id, backupCodeHashes: hash }, { $pull: { backupCodeHashes: hash } })
-      if (used.modifiedCount === 1) {
-        passed = true
-        await logAction({ actor: { id: user._id.toString(), email: user.email, name: user.name, role: user.role }, category: "security", action: "auth.backup_code_used", severity: "warning", summary: `${user.name} signed in with a backup code` })
-      }
-    }
-  } else if (step === "email" && record.codeHash) {
-    passed = /^\d{6}$/.test(code) && safeEqual(sha256(code), record.codeHash)
-  }
+  const passed = await checkSecondFactor(user, step, rawCode, record.codeHash)
 
   if (!passed) {
-    record.attempts += 1
-    await record.save()
     await logAction({ actor: { id: user._id.toString(), email: user.email, name: user.name, role: user.role }, category: "auth", action: "auth.challenge_failed", severity: "warning", summary: `Wrong ${step === "totp" ? "authenticator" : "emailed"} code for ${user.name}` })
-    return { ok: false, error: `That code isn't right. ${MAX_CHALLENGE_TRIES - record.attempts} tries left.` }
+    return { ok: false, error: `That code isn't right. ${Math.max(0, MAX_CHALLENGE_TRIES - record.attempts)} tries left.` }
   }
 
+  // Moving on is conditional on the step still being the one just checked, so two requests with
+  // the same right code can't both advance (or both sign in). A passed step gives its attempt back.
   const remaining = meta.steps.slice(1)
   if (remaining.length > 0) {
-    record.meta = { ...meta, steps: remaining }
-    record.markModified("meta")
-    await record.save()
+    await OneTimeToken.updateOne({ _id: record._id, "meta.steps.0": step, "meta.steps.1": remaining[0] }, { $set: { "meta.steps": remaining }, $inc: { attempts: -1 } })
     return { ok: "challenge", redirectTo: "/host/login/verify" }
   }
 
-  await record.deleteOne()
+  const claimed = await OneTimeToken.findOneAndDelete({ _id: record._id, "meta.steps": [step] }).lean()
   jar.delete(CHALLENGE_COOKIE)
+  if (!claimed) return expired
   return finishChallenge(user, meta)
 }
 

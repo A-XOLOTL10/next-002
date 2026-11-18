@@ -47,7 +47,7 @@ export function LinkPhoneForm() {
         <button type="submit" disabled={pending} className="admin-button">{pending ? "Checking..." : "Show link code"}</button>
       </form>
       <ErrorText message={state?.ok ? undefined : state?.message} />
-      {data && <QrCard key={data.expiresAt} qr={data.qr} expiresAt={data.expiresAt} caption={'In the app, choose "I\'m an admin" and scan this with your own phone.'} />}
+      {data && <QrCard key={data.expiresAt} qr={data.qr} expiresAt={data.expiresAt} caption={'In the app, choose "Link with a code from the website" and scan this with your own phone.'} />}
     </div>
   )
 }

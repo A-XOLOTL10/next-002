@@ -28,12 +28,12 @@ function useTimeLeft(expiresAt?: string): string | null {
 }
 
 /**
- * Admin phones: a one-time staff pass for the selected event. The staff member scans it with
+ * Account phones: a one-time staff pass for the selected event. The staff member scans it with
  * THEIR phone, which then checks in this event only. Asks for the owner's fingerprint, face
- * or passcode first, so only the admin can hand out access.
+ * or passcode first, so only the phone's owner can hand out access.
  */
 export default function Pass() {
-  const guard = useGuard({ adminOnly: true })
+  const guard = useGuard({ accountOnly: true })
   const session = useSession()
   const [label, setLabel] = useState("")
   const [hours, setHours] = useState(0)

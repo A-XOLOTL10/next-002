@@ -1,17 +1,20 @@
 import { Schema, model, models, type Model, type Types } from "mongoose";
 
-// A phone running the DevEvent Scanner app (the mobile/ folder). Two kinds, never the same phone:
+// A phone running the DevEvent Scanner app (the mobile/ folder). Account phones and staff phones
+// are never the same phone:
 //
-// - "admin": linked to a super or supra admin's account by scanning a code from the website's
-//   Mobile app page (after a fresh authenticator code). Can check in any event and hand out
-//   staff passes. Stops working the moment the admin is suspended, removed or loses the role.
-// - "staff": made by scanning a staff pass an admin issued. Belongs to no account at all, so
-//   there is no password, email or setting to change on it: it can look tickets up and admit
-//   them for ONE event until it expires. It stops working if the admin who issued it is removed.
+// - "admin": a super or supra admin signed in on it (password + authenticator, plus an emailed
+//   code on a new phone), or scanned a link code from the website. Any live event; staff passes.
+// - "host": a verified host signed in on it (password + authenticator or emailed code). Only the
+//   host's own events, and staff passes for them.
+//   Both stop working the moment the account is suspended, removed or changes role.
+// - "staff": made by scanning a staff pass an admin or host issued. Belongs to no account at all,
+//   so there is no password, email or setting to change on it: it can look tickets up and admit
+//   them for ONE event until it expires. It stops working if whoever issued it loses access.
 //
 // The phone holds a random token; only its SHA-256 is stored here (like web sessions).
 
-export const DEVICE_KINDS = ["admin", "staff"] as const;
+export const DEVICE_KINDS = ["admin", "host", "staff"] as const;
 export type DeviceKind = (typeof DEVICE_KINDS)[number];
 
 export interface IScannerDevice {
@@ -23,7 +26,7 @@ export interface IScannerDevice {
   /** The phone's own name ("Pixel 8"), as the app reported it. */
   deviceName: string;
   platform?: string;
-  /** Admin devices: whose account. */
+  /** Admin and host devices: whose account. */
   userId?: Types.ObjectId;
   /** Staff devices: who uses it ("Gate A, Tunde"), the one event it may scan, and who issued it. */
   label?: string;

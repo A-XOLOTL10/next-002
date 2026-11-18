@@ -5,6 +5,7 @@ import { getSession } from "@/lib/auth";
 import { isAdminRole } from "@/database/user.constants";
 import { getRequestInfo } from "@/lib/request-info";
 import { LIMITS, consumeAttempt } from "@/lib/rate-limit";
+import { lagosDay } from "@/lib/logs-data";
 
 const MAX_BODY_BYTES = 20_000;
 const MAX_EVENTS = 50;
@@ -73,7 +74,7 @@ export async function POST(req: NextRequest) {
             );
         }
         if (activeSeconds > 0) {
-            const day = new Date().toISOString().slice(0, 10);
+            const day = lagosDay(new Date()); // same Lagos-day buckets the log page reads
             await ActivityDay.updateOne(
                 { userId: session.user.id, day },
                 { $inc: { activeSeconds }, $setOnInsert: { expiresAt: new Date(now + LOG_RETENTION_DAYS * 24 * 60 * 60 * 1000) } },

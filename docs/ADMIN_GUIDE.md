@@ -89,12 +89,14 @@ On a live event, **VIP guests & door tags** (hosts: on their dashboard; admins: 
 
 ### The DevEvent Scanner app (Console → Mobile app)
 
-The phone app for the door (source and build steps in `mobile/README.md`).
+The phone app for the door. Anyone can download it from the **Scanner app** page (`/scanner-app`, linked in the footer and the host menu). Setting it up and building it: [MOBILE_SETUP.md](MOBILE_SETUP.md).
 
-1. **Link your own phone**: enter your authenticator code on the Mobile app page, then scan the QR code with the app ("I'm an admin"). The code works once, for 5 minutes. Your phone needs a screen lock, and the app asks for your fingerprint, face or passcode when it opens, after a minute in the background, and before making a staff pass. You and the super admin are emailed when a phone is linked. It lasts 30 days.
-2. **Give door staff a pass**: choose the event and who it's for, then show the QR code to the staff member, who scans it with **their** phone ("I'm door staff"). Do this on the website or from your linked phone (Menu → Give a staff member a pass). A staff phone can only look up and admit tickets for that one event, sees emails partly hidden, and has no account or settings. It stops when the pass runs out (default: 2 hours after the event ends).
-3. **Never hand your own phone to staff.** A phone linked to an admin is refused a staff pass.
-4. **Lost a phone?** Unlink it under **Linked phones** (or "Sign out all staff phones"). It stops at its next scan. Suspending or removing an admin also stops their phone and every staff pass they made.
+1. **Your own phone**: in the app, **Sign in** with your email and password, then your authenticator code (a phone you haven't used before also gets a code by email), exactly like the website. Or link it from the Mobile app page with a link code (authenticator code, then scan; it works once, for 5 minutes). Your phone needs a screen lock, and the app asks for your fingerprint, face or passcode when it opens, after a minute in the background, and before making a staff pass. You and the super admin are emailed when a phone signs in. It lasts 30 days.
+2. **Hosts** sign in to the app the same way (their authenticator code if they have one, otherwise an emailed code every time). They can only check in their own events and give passes for them, and manage their phones under **Settings → Scanner app**.
+3. **Give door staff a pass**: choose the event and who it's for, then show the QR code to the staff member, who scans it with **their** phone ("I'm door staff"). Do this on the website or from your phone (Menu → Give a staff member a pass). A staff phone can only look up and admit tickets for that one event, sees emails partly hidden, and has no account or settings. It stops when the pass runs out (default: 2 hours after the event ends).
+4. **Never hand your own phone to staff.** A phone signed in to an account is refused a staff pass.
+5. **Lost a phone?** Unlink it under **Signed-in phones** (or "Sign out all staff phones"). It stops at its next scan. Suspending or removing an admin or host also stops their phone and every staff pass they made.
+6. **App errors** (link at the top of the Mobile app page): lost connections, server errors and crashes reported by the app, counted per feature for the last 14 days (personal details removed, kept 90 days). A sudden rise in "network" errors at an event usually means poor signal at the venue.
 
 ## The activity log (super admin)
 
@@ -125,6 +127,7 @@ Each entry opens to show who, what, from which IP and device, the target, and fo
 | `ANTHROPIC_API_KEY` | AI import of event request forms. |
 | `CLOUDINARY_URL` | Event images. |
 | `NEXT_PUBLIC_POSTHOG_PROJECT_TOKEN`, `NEXT_PUBLIC_POSTHOG_HOST` | Analytics. |
+| `SCANNER_ANDROID_URL`, `SCANNER_IOS_URL` | Download links on the Scanner app page (an `.apk` file link; a TestFlight or App Store link). Until set, the buttons say "Coming soon". Redeploy after changing. |
 
 ## Good habits
 

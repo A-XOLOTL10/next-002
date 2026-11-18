@@ -9,6 +9,7 @@ const LINKS = [
   { href: "/host/events/new", label: "New event" },
   { href: "/host/verification", label: "Verification" },
   { href: "/host/check-in", label: "Check-in" },
+  { href: "/scanner-app", label: "Scanner app" },
   { href: "/host/settings", label: "Settings" },
   { href: "/host/welcome", label: "How it works" },
 ]

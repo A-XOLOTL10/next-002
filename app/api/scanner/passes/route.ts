@@ -3,7 +3,7 @@ import { createStaffPass } from "@/lib/scanner"
 import { readBody, scannerJson, text, withDevice } from "@/lib/scanner-api"
 
 /**
- * POST /api/scanner/passes (admin phones only): a one-time staff pass QR code for one event.
+ * POST /api/scanner/passes (account phones only: admins, or hosts for their own events): a one-time staff pass QR code for one event.
  * Body: { "eventId", "label": "Gate A, Tunde", "hours": 0 | 4 | 8 | 12 } (0 = until the event ends).
  */
 export async function POST(req: NextRequest) {
@@ -16,6 +16,6 @@ export async function POST(req: NextRequest) {
       if (!result.ok) return scannerJson({ message: result.message }, 400)
       return scannerJson({ ...result.code, deviceExpiresAt: result.deviceExpiresAt, eventTitle: result.eventTitle })
     },
-    { adminOnly: true },
+    { accountOnly: true },
   )
 }

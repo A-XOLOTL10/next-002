@@ -11,10 +11,12 @@ const formatTime = (iso: string): string => new Date(iso).toLocaleString(undefin
  */
 export default function ResultCard({ result }: { result: ScanResult }) {
   const good = result.state === "valid" || result.state === "admitted"
+  // Not a verdict on the ticket: amber, so staff don't turn a guest away for it.
+  const limited = result.state === "rate_limited"
   const vip = result.tier === "vip"
-  const band = !good ? colors.danger : vip ? colors.vip : colors.primary
+  const band = limited ? colors.warning : !good ? colors.danger : vip ? colors.vip : colors.primary
   const headline = !good
-    ? { used: "ALREADY USED", unconfirmed: "NOT CONFIRMED", wrong_event: "WRONG EVENT", not_found: "INVALID", over: "EVENT OVER" }[result.state as Exclude<ScanResult["state"], "valid" | "admitted">]
+    ? { used: "ALREADY USED", unconfirmed: "NOT CONFIRMED", wrong_event: "WRONG EVENT", not_found: "INVALID", over: "EVENT OVER", rate_limited: "TRY AGAIN" }[result.state as Exclude<ScanResult["state"], "valid" | "admitted">]
     : vip
       ? "VIP"
       : "REGULAR"

@@ -3,6 +3,7 @@ import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, View, type 
 import { SafeAreaView } from "react-native-safe-area-context"
 import { Redirect, type Href } from "expo-router"
 import { useSession } from "@/lib/session"
+import { isAccountKind } from "@/lib/types"
 import { colors } from "@/theme"
 
 /** A screen's body: dark background, scrolls, clear of the home indicator. */
@@ -71,16 +72,16 @@ export function Loading() {
 
 /**
  * Sends the user where they belong if this screen isn't for them right now: setup when the phone
- * isn't linked, the lock screen when admin access is locked, and the scanner when a staff phone
- * opens an admin-only screen. Returns null when the screen may show.
+ * isn't linked, the lock screen when account access is locked, and the scanner when a staff phone
+ * opens a screen for account phones (admins and hosts). Returns null when the screen may show.
  */
-export function useGuard({ adminOnly = false }: { adminOnly?: boolean } = {}): ReactNode | null {
+export function useGuard({ accountOnly = false }: { accountOnly?: boolean } = {}): ReactNode | null {
   const session = useSession()
   let to: Href | null = null
   if (session.status === "loading") return <Loading />
   if (session.status === "signed-out") to = "/setup"
   else if (session.locked) to = "/unlock"
-  else if (adminOnly && session.credential?.device.kind !== "admin") to = "/scan"
+  else if (accountOnly && !isAccountKind(session.credential?.device.kind)) to = "/scan"
   return to ? <Redirect href={to} /> : null
 }
 

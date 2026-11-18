@@ -8,9 +8,9 @@ import type { StaffDevice } from "@/lib/types"
 
 const formatTime = (iso: string): string => new Date(iso).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" })
 
-/** Admin phones: the staff phones for the selected event, and signing a lost one out. */
+/** Account phones: the staff phones for the selected event, and signing a lost one out. */
 export default function Staff() {
-  const guard = useGuard({ adminOnly: true })
+  const guard = useGuard({ accountOnly: true })
   const session = useSession()
   const [devices, setDevices] = useState<StaffDevice[] | null>(null)
   const [error, setError] = useState<string | null>(null)

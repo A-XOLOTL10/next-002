@@ -15,6 +15,12 @@ const ERRORS: Record<string, string> = {
   provider_unavailable: "That sign-in option isn't available right now. Use your email instead.",
   provider_failed: "We couldn't reach the sign-in provider. Please try again.",
   too_many: "Too many attempts. Please wait a few minutes and try again.",
+  unverified_email: "Your Google or GitHub account doesn't have a verified email address. Verify it there, or sign up with email instead.",
+  suspended: "This account is suspended. Contact us if you think this is a mistake.",
+  closed: "This account was closed.",
+  invite_pending: "Finish setting up your account from the invite email first.",
+  verify_failed: "We couldn't verify this sign-in. Please try again in a minute, or contact the site owner.",
+  refused: "We couldn't sign you in. Please try again.",
 }
 const NOTICES: Record<string, string> = {
   signed_out: "You've signed out.",
@@ -41,8 +47,7 @@ async function LoginContent({ searchParams }: Pick<PageProps<"/host/login">, "se
   const session = await getSession()
   if (session) redirect(landingFor(session.user, next))
 
-  const errorCode = one("error")
-  const error = errorCode === "refused" ? one("message") : errorCode ? ERRORS[errorCode] : undefined
+  const error = ERRORS[one("error") ?? ""]
   const notice = NOTICES[one("notice") ?? ""]
 
   return (

@@ -31,6 +31,7 @@ export const LIMITS = {
   scannerSetup: { attempts: 10, windowMs: 15 * MINUTE }, // scanning link codes / staff passes, per address
   staffPass: { attempts: 60, windowMs: 60 * MINUTE }, // staff passes issued per admin
   deviceLinkCode: { attempts: 5, windowMs: 15 * MINUTE }, // guessing the authenticator code to link a phone
+  appErrors: { attempts: 60, windowMs: 60 * MINUTE }, // error reports from the scanner app, per address
 } as const
 
 /**

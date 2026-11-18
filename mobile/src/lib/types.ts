@@ -1,6 +1,12 @@
 // Shapes returned by the website's /api/scanner routes (lib/scanner.ts on the server).
 
-export type DeviceKind = "admin" | "staff"
+/** "admin" and "host": phones signed in to an account. "staff": a staff pass, no account. */
+export type DeviceKind = "admin" | "host" | "staff"
+
+export const isAccountKind = (kind: DeviceKind | undefined): boolean => kind === "admin" || kind === "host"
+
+/** Which code account sign-in asks for next. */
+export type SignInStep = { step: "totp" | "email"; emailHint: string }
 
 export type DeviceSummary = {
   kind: DeviceKind
@@ -27,7 +33,8 @@ export type ScannerEvent = {
 
 export type TicketTier = "regular" | "vip"
 
-export type ScanState = "valid" | "admitted" | "used" | "unconfirmed" | "wrong_event" | "not_found" | "over"
+/** "rate_limited": the phone hit its scan limit and the ticket wasn't checked (not a verdict on the guest). */
+export type ScanState = "valid" | "admitted" | "used" | "unconfirmed" | "wrong_event" | "not_found" | "over" | "rate_limited"
 
 export type ScanResult = {
   state: ScanState
