@@ -1,5 +1,5 @@
 import * as SecureStore from "expo-secure-store"
-import { randomUUID } from "expo-crypto"
+import { uuid } from "expo"
 import type { Credential } from "@/lib/types"
 
 // Everything secret lives in the phone's keychain/keystore, never in plain app storage.
@@ -32,7 +32,7 @@ export const clearCredential = (): Promise<void> => SecureStore.deleteItemAsync(
 export async function installId(): Promise<string> {
   const existing = await SecureStore.getItemAsync(INSTALL_KEY, OPTIONS)
   if (existing) return existing
-  const id = randomUUID()
+  const id = uuid.v4()
   await SecureStore.setItemAsync(INSTALL_KEY, id, OPTIONS)
   return id
 }
