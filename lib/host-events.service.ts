@@ -113,6 +113,7 @@ export type HostEventFormValues = {
   endTime?: string
   timezone: string
   mode?: IEvent["mode"]
+  category?: IEvent["category"]
   audience?: string
   organizer?: string
   agenda: string[]
@@ -151,6 +152,7 @@ export async function getHostEventForEdit(userId: string, slug: string): Promise
     endTime: value("endTime"),
     timezone: value("timezone"),
     mode: value("mode"),
+    category: value("category"),
     audience: value("audience"),
     organizer: value("organizer"),
     agenda: toList(value("agenda")),
@@ -206,6 +208,7 @@ async function parseHostExtras(formData: FormData, userId: string, errors: Recor
 function hostSubmitProblems(event: Partial<IEvent>, hasLetter: boolean): Record<string, string> {
   const errors: Record<string, string> = { ...findMissingFields(event) }
   if (!event.hostContact?.name || !event.hostContact.phone || !event.hostContact.email) errors.contactName = "Add the event contact's name, phone and email"
+  if (!event.category) errors.category = "Choose the kind of event"
   if (!event.audienceAge) errors.audienceAge = "Say who the event is for"
   if (event.audienceAge && event.audienceAge !== "adults") {
     if (!event.safeguardingContact?.name || !event.safeguardingContact.phone) errors.safeguardingName = "Events open to under-18s need a named safeguarding contact"
@@ -445,15 +448,18 @@ export async function decideHostEvent(admin: CurrentSession, slug: string, decis
     if (hasEnded(event.endsAt)) return { ok: false, message: "This event has already ended." }
   }
 
-  const hash = snapshotHash({ ...event.toObject(), updatedAt: undefined, review: undefined, status: undefined })
+  // Plain values, not the document's sub-documents: spreading those makes Mongoose cast from their
+  // stored data and silently drop the new review fields and sponsor confirmations.
+  const plain = event.toObject()
+  const hash = snapshotHash({ ...plain, updatedAt: undefined, review: undefined, status: undefined })
   const next = decision === "approve" ? "published" : decision
   const updated = await Event.findOneAndUpdate(
     { _id: event._id, status: "in_review" },
     {
       $set: {
         status: next,
-        review: { ...event.review, reviewedAt: new Date(), reviewedBy: new Types.ObjectId(admin.user.id), reviewedByName: admin.user.name, reason: cleanReason || undefined },
-        ...(decision === "approve" ? { publishedAt: new Date(), approvedSnapshotHash: hash, sponsors: event.sponsors.map((s) => ({ ...s, confirmed: true })) } : {}),
+        review: { ...plain.review, reviewedAt: new Date(), reviewedBy: new Types.ObjectId(admin.user.id), reviewedByName: admin.user.name, reason: cleanReason || undefined },
+        ...(decision === "approve" ? { publishedAt: new Date(), approvedSnapshotHash: hash, sponsors: plain.sponsors.map((s) => ({ ...s, confirmed: true })) } : {}),
       },
     },
     { returnDocument: "after" },

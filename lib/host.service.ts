@@ -20,8 +20,10 @@ import { verificationTimingMessage } from "@/lib/business-hours"
 import { logAction, snapshotHash } from "@/lib/audit"
 import { actorOf, type CurrentSession } from "@/lib/auth"
 import { sendAdminQueueNotice, sendAttendeeUpdate, sendHostStatusEmail, sendQuietly } from "@/lib/email"
+import PrivateFile from "@/database/private-file.model"
 import { EVENTS_TAG, eventTag } from "@/lib/cache-tags"
 import { expireTags } from "@/lib/events.service"
+import { LIMITS, consumeAttempt } from "@/lib/rate-limit"
 
 // Host verification (KYC): what the host submits, what admins check, and every decision.
 // Status flow and meanings: database/user.constants.ts (HOST_STATUSES).
@@ -182,14 +184,30 @@ export async function saveVerification(session: CurrentSession, formData: FormDa
     }
   })
 
-  // Files are stored only after the fields pass, so a failed form doesn't leave orphaned uploads.
+  // Files are stored only after the fields pass, and only within the upload limit. Anything this
+  // save stores but doesn't end up using is deleted again (see the end of this function).
+  if ((newIdFile || companyFiles.length > 0) && !(await consumeAttempt(`verification-upload:${userId}`, LIMITS.verification))) {
+    return { ok: false, message: "Too many uploads in a short time. Please wait an hour and try again." }
+  }
   let idFileId = existing?.idDocument?.fileId
   const newCompanyDocIds: Types.ObjectId[] = []
+  const stored: Types.ObjectId[] = []
+  const discardStored = () => PrivateFile.deleteMany({ _id: { $in: stored }, ownerId: userId })
+  let failedField = "idFile"
   try {
-    if (newIdFile) idFileId = await storePrivateFile(newIdFile, userId, "id_document")
-    for (const file of companyFiles) newCompanyDocIds.push(await storePrivateFile(file, userId, "company_document"))
+    if (newIdFile) {
+      idFileId = await storePrivateFile(newIdFile, userId, "id_document")
+      stored.push(idFileId)
+    }
+    failedField = "companyDocs"
+    for (const file of companyFiles) {
+      const id = await storePrivateFile(file, userId, "company_document")
+      stored.push(id)
+      newCompanyDocIds.push(id)
+    }
   } catch (e) {
-    if (e instanceof DocumentError) return { ok: false, message: e.message, errors: { [newIdFile && !idFileId ? "idFile" : "companyDocs"]: e.message } }
+    await discardStored()
+    if (e instanceof DocumentError) return { ok: false, message: e.message, errors: { [failedField]: e.message } }
     throw e
   }
 
@@ -216,7 +234,11 @@ export async function saveVerification(session: CurrentSession, formData: FormDa
   const profile = existing
     ? await HostProfile.findOneAndUpdate({ _id: existing._id, status: { $in: ["draft", "needs_info"] } }, { $set: values }, { returnDocument: "after", runValidators: true })
     : await HostProfile.create({ ...values, status: values.status ?? "draft" })
-  if (!profile) return { ok: false, message: "Your details changed status while you were editing. Please reload the page." }
+  if (!profile) {
+    await discardStored()
+    return { ok: false, message: "Your details changed status while you were editing. Please reload the page." }
+  }
+  await tidyVerificationFiles(userId, profile, existing, stored)
 
   await logAction({
     actor: actorOf(session),
@@ -235,6 +257,36 @@ export async function saveVerification(session: CurrentSession, formData: FormDa
     ])
   }
   return { ok: true }
+}
+
+const RETAIN_REPLACED_MS = 365 * 24 * 60 * 60 * 1000
+
+/**
+ * After a successful save, compared with what the profile references now:
+ * - files this save uploaded but didn't use (e.g. an ID photo sent without the ID number) are deleted;
+ * - files the host replaced or removed are kept 12 months (for disputes, as the privacy policy
+ *   says), then deleted automatically;
+ * - every file the profile does reference has any such deletion date cleared, so if two saves
+ *   overlap, a file one of them still uses is never lost.
+ */
+async function tidyVerificationFiles(
+  userId: string,
+  profile: Pick<IHostProfile, "idDocument" | "companyDocumentIds">,
+  previous: Pick<IHostProfile, "idDocument" | "companyDocumentIds"> | null,
+  stored: Types.ObjectId[],
+): Promise<void> {
+  const referencedIds = [profile.idDocument?.fileId, ...profile.companyDocumentIds].filter((id): id is Types.ObjectId => Boolean(id))
+  const referenced = new Set(referencedIds.map(String))
+  const unusedNew = stored.filter((id) => !referenced.has(id.toString()))
+  const replaced = [previous?.idDocument?.fileId, ...(previous?.companyDocumentIds ?? [])].filter((id): id is Types.ObjectId => Boolean(id) && !referenced.has(String(id)))
+  try {
+    if (unusedNew.length) await PrivateFile.deleteMany({ _id: { $in: unusedNew }, ownerId: userId })
+    if (replaced.length) await PrivateFile.updateMany({ _id: { $in: replaced }, ownerId: userId, deleteAt: { $exists: false } }, { $set: { deleteAt: new Date(Date.now() + RETAIN_REPLACED_MS) } })
+    if (referencedIds.length) await PrivateFile.updateMany({ _id: { $in: referencedIds }, ownerId: userId, deleteAt: { $exists: true } }, { $unset: { deleteAt: 1 } })
+  } catch (e) {
+    // The save itself worked; leftover files are only housekeeping.
+    console.error("Verification file cleanup failed:", e)
+  }
 }
 
 /** After a denial, the host may explain once (with optional documents). Goes back to the queue. */

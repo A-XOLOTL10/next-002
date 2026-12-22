@@ -1,5 +1,5 @@
 import "server-only"
-import type { QueryFilter } from "mongoose"
+import { Types, type QueryFilter } from "mongoose"
 import connectDB from "@/lib/mongodb"
 import AuditLog, { ActivityDay, LOG_CATEGORIES, LOG_SEVERITIES, type IAuditLog, type LogCategory, type LogSeverity } from "@/database/audit-log.model"
 import User from "@/database/user.model"
@@ -41,12 +41,12 @@ export function parseLogFilters(params: Record<string, string | string[] | undef
   }
 }
 
-/** The date window for a range, in Lagos time (where the team works). */
+/** "YYYY-MM-DD" of a moment in Lagos time (where the team works). Also the ActivityDay bucket key. */
+export const lagosDay = (d: Date): string => new Intl.DateTimeFormat("en-CA", { timeZone: "Africa/Lagos" }).format(d)
+
+/** The date window for a range, in Lagos time. */
 export function rangeWindow(filters: Pick<LogFilters, "range" | "from" | "to">, now = new Date()): { start: Date; end: Date } {
-  const lagosMidnight = (d: Date) => {
-    const day = new Intl.DateTimeFormat("en-CA", { timeZone: "Africa/Lagos" }).format(d) // YYYY-MM-DD
-    return new Date(`${day}T00:00:00+01:00`)
-  }
+  const lagosMidnight = (d: Date) => new Date(`${lagosDay(d)}T00:00:00+01:00`)
   const today = lagosMidnight(now)
   switch (filters.range) {
     case "today": return { start: today, end: now }
@@ -119,15 +119,18 @@ const toRow = (e: IAuditLog): LogRow => ({
 export async function queryLogs(filters: LogFilters) {
   await connectDB()
   const query = buildQuery(filters)
+  // aggregate() doesn't cast like find() does: the actor filter must already be an ObjectId.
+  const matchQuery = filters.actor ? { ...query, actorId: new Types.ObjectId(filters.actor) } : query
   const { start, end } = rangeWindow(filters)
-  const dayFrom = start.toISOString().slice(0, 10)
-  const dayTo = end.toISOString().slice(0, 10)
+  // Active time is bucketed by Lagos day; the end is exclusive, so its day is the last instant's.
+  const dayFrom = lagosDay(start)
+  const dayTo = lagosDay(new Date(end.getTime() - 1))
 
   const [entries, total, byCategory, bySeverity, activeTime, actors] = await Promise.all([
     AuditLog.find(query).sort({ at: -1 }).skip((filters.page - 1) * PAGE_SIZE).limit(PAGE_SIZE).lean(),
     AuditLog.countDocuments(query),
-    AuditLog.aggregate<{ _id: LogCategory; count: number }>([{ $match: { ...query, category: { $exists: true } } }, { $group: { _id: "$category", count: { $sum: 1 } } }]),
-    AuditLog.aggregate<{ _id: LogSeverity; count: number }>([{ $match: query }, { $group: { _id: "$severity", count: { $sum: 1 } } }]),
+    AuditLog.aggregate<{ _id: LogCategory; count: number }>([{ $match: { ...matchQuery, category: { $exists: true } } }, { $group: { _id: "$category", count: { $sum: 1 } } }]),
+    AuditLog.aggregate<{ _id: LogSeverity; count: number }>([{ $match: matchQuery }, { $group: { _id: "$severity", count: { $sum: 1 } } }]),
     ActivityDay.aggregate<{ _id: unknown; seconds: number }>([{ $match: { day: { $gte: dayFrom, $lte: dayTo } } }, { $group: { _id: "$userId", seconds: { $sum: "$activeSeconds" } } }]),
     User.find({ role: { $in: ["super_admin", "supra_admin"] } }).select("name email").lean(),
   ])

@@ -2,7 +2,11 @@ import HostNav from "@/components/host/HostNav"
 import AccountSettings from "@/components/account/AccountSettings"
 import ConfirmAction from "@/components/admin/ConfirmAction"
 import PasswordInput from "@/components/auth/PasswordInput"
-import { requireHost } from "@/lib/auth"
+import Link from "next/link"
+import DevicesTable from "@/components/admin/DevicesTable"
+import { StaffPassForm } from "@/components/admin/ScannerSetup"
+import { actorOf, requireHost } from "@/lib/auth"
+import { listDevices, liveEventsForScanning } from "@/lib/scanner"
 import { getMySessions } from "@/lib/session-data"
 import { deleteAccountAction } from "@/lib/actions/host.actions"
 
@@ -11,7 +15,11 @@ export const instant = false
 
 export default async function HostSettingsPage() {
   const session = await requireHost()
-  const sessions = await getMySessions(session.user.id, session.sessionId)
+  const [sessions, phones, events] = await Promise.all([
+    getMySessions(session.user.id, session.sessionId),
+    listDevices(actorOf(session)!),
+    liveEventsForScanning(40, session.user.id),
+  ])
 
   return (
     <>
@@ -20,6 +28,23 @@ export default async function HostSettingsPage() {
       <p className="text-light-100 text-sm">Signed in as {session.user.email}</p>
 
       <AccountSettings sessions={sessions} hasPassword={session.user.hasPassword} />
+
+      <section className="bg-dark-100 border-dark-200 flex flex-col gap-4 rounded-[10px] border p-5">
+        <div className="flex flex-wrap items-end justify-between gap-3">
+          <h2 className="text-xl font-semibold">Scanner app</h2>
+          <Link href="/scanner-app" className="admin-button px-3 py-1.5 text-sm">Download the app</Link>
+        </div>
+        <p className="text-light-200 text-sm">
+          Check your guests in at the door with the DevEvent Scanner app. Sign in to it with your email and password, then a code: from your
+          authenticator app if you have one, otherwise a code we email you.
+          {!session.user.hasPassword && " You signed up with Google or GitHub, so add a password above first."} Your phone can check in your own
+          events only. For door staff, make a staff pass below and they scan it with their own phone.
+        </p>
+        <h3 className="font-semibold">Give door staff a pass</h3>
+        <StaffPassForm events={events} />
+        <h3 className="font-semibold">Signed-in phones</h3>
+        <DevicesTable devices={phones} />
+      </section>
 
       <section className="flex flex-col gap-3 rounded-[10px] border border-red-400/30 p-5">
         <h2 className="text-xl font-semibold text-red-400">Close your host account</h2>

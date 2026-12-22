@@ -11,6 +11,7 @@ import { completeSignIn, signOutEverywhere, type SignInResult } from "@/lib/auth
 import { emailIsConfigured, sendEmailVerification, sendPasswordReset, sendQuietly, sendSignupExistingAccount } from "@/lib/email"
 import { LIMITS, clientIp, consumeAttempt } from "@/lib/rate-limit"
 import { logAction } from "@/lib/audit"
+import { siteUrl as configuredSiteUrl } from "@/lib/site-url"
 import type { OAuthProfile } from "@/lib/oauth"
 
 // Account life cycle outside the sign-in form itself: Google/GitHub sign-in, email sign-up and
@@ -18,17 +19,20 @@ import type { OAuthProfile } from "@/lib/oauth"
 // (database/one-time-token.model.ts): only its hash is stored, and using it deletes it.
 
 const HOUR = 60 * 60 * 1000
-const TOKEN_LIFETIME: Record<Exclude<TokenPurpose, "login_challenge">, number> = {
+// Purposes this file emails as links (the others are made in lib/auth.ts and lib/scanner.ts).
+type LinkPurpose = Exclude<TokenPurpose, "login_challenge" | "device_link" | "staff_pass" | "device_signin">
+
+const TOKEN_LIFETIME: Record<LinkPurpose, number> = {
   email_verify: 24 * HOUR,
   password_reset: 1 * HOUR,
   admin_invite: 48 * HOUR,
 }
 
 const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/
-const siteUrl = (): string => (process.env.NEXT_PUBLIC_BASE_URL ?? "http://localhost:3000").replace(/\/$/, "")
+const siteUrl = (): string => configuredSiteUrl() || "http://localhost:3000"
 
 /** Creates a link token for `userId` (replacing older ones for the same purpose) and returns the raw token. */
-export async function issueToken(userId: Types.ObjectId | string, purpose: Exclude<TokenPurpose, "login_challenge">): Promise<string> {
+export async function issueToken(userId: Types.ObjectId | string, purpose: LinkPurpose): Promise<string> {
   const token = randomToken()
   await OneTimeToken.deleteMany({ userId, purpose })
   await OneTimeToken.create({ purpose, tokenHash: sha256(token), userId, expiresAt: new Date(Date.now() + TOKEN_LIFETIME[purpose]) })
@@ -66,7 +70,7 @@ export async function signInWithOAuth(profile: OAuthProfile, next?: string | nul
   // Only a verified address can be trusted to belong to this person; linking on an unverified one
   // would let anyone take over an account by adding someone else's email to their GitHub.
   if (!profile.emailVerified || !EMAIL_REGEX.test(profile.email)) {
-    return { ok: false, error: `Your ${profile.provider === "google" ? "Google" : "GitHub"} account doesn't have a verified email address. Verify it there, or sign up with email instead.` }
+    return { ok: false, error: `Your ${profile.provider === "google" ? "Google" : "GitHub"} account doesn't have a verified email address. Verify it there, or sign up with email instead.`, code: "unverified_email" }
   }
 
   await connectDB()
@@ -109,10 +113,10 @@ export async function signInWithOAuth(profile: OAuthProfile, next?: string | nul
     }
   }
 
-  if (!user) return { ok: false, error: "We couldn't sign you in. Please try again." }
-  if (user.status === "suspended") return { ok: false, error: "This account is suspended. Contact us if you think this is a mistake." }
-  if (user.status === "deleted") return { ok: false, error: "This account was closed." }
-  if (user.status === "invited") return { ok: false, error: "Finish setting up your account from the invite email first." }
+  if (!user) return { ok: false, error: "We couldn't sign you in. Please try again.", code: "refused" }
+  if (user.status === "suspended") return { ok: false, error: "This account is suspended. Contact us if you think this is a mistake.", code: "suspended" }
+  if (user.status === "deleted") return { ok: false, error: "This account was closed.", code: "closed" }
+  if (user.status === "invited") return { ok: false, error: "Finish setting up your account from the invite email first.", code: "invite_pending" }
 
   const result = await completeSignIn(user, { method: profile.provider === "google" ? "Google" : "GitHub", next })
   return { ...result, isNew }
@@ -183,8 +187,10 @@ export async function resendVerification(rawEmail: string): Promise<{ devLink?: 
   if (!user) return {}
   const url = `${siteUrl()}/host/verify-email?token=${await issueToken(user._id, "email_verify")}`
   if (!emailIsConfigured()) {
+    // The link is a working sign-in credential: never written to production logs.
+    if (process.env.NODE_ENV === "production") return {}
     console.warn(`[dev] Confirmation link for ${email}:\n  ${url}`)
-    return process.env.NODE_ENV === "production" ? {} : { devLink: url }
+    return { devLink: url }
   }
   await sendQuietly("verification resend", () => sendEmailVerification(email, user.name, url))
   return {}
@@ -215,8 +221,10 @@ export async function requestPasswordReset(rawEmail: string): Promise<{ devLink?
   const url = `${siteUrl()}/host/reset-password?token=${await issueToken(user._id, "password_reset")}`
   await logAction({ actor: { id: user._id.toString(), email, name: user.name, role: user.role }, category: "security", action: "auth.reset_requested", summary: `Password reset requested for ${email}` })
   if (!emailIsConfigured()) {
+    // The link resets the password: never written to production logs.
+    if (process.env.NODE_ENV === "production") return {}
     console.warn(`[dev] Password reset link for ${email}:\n  ${url}`)
-    return process.env.NODE_ENV === "production" ? {} : { devLink: url }
+    return { devLink: url }
   }
   await sendQuietly("password reset", () => sendPasswordReset(email, user.name, url))
   return {}

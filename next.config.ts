@@ -58,6 +58,14 @@ const nextConfig: NextConfig = {
     ];
     return [{ source: "/:path*", headers: security }];
   },
+  // The scanner app's source is zipped on request (app/api/scanner-app/source), so its files must
+  // ship with that route; never its installed packages or generated folders.
+  outputFileTracingIncludes: {
+    "/api/scanner-app/source": ["./mobile/**/*"],
+  },
+  outputFileTracingExcludes: {
+    "/api/scanner-app/source": ["./mobile/node_modules/**/*", "./mobile/.expo/**/*", "./mobile/android/**/*", "./mobile/ios/**/*", "./mobile/dist/**/*"],
+  },
   cacheComponents: true,
   partialPrefetching: true,
   turbopack: {

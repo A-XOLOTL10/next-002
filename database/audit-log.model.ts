@@ -82,7 +82,7 @@ export const AuditLog: Model<IAuditLog> =
 /** Active minutes per admin per day (from the browser's heartbeat while the tab is open). */
 export interface IActivityDay {
   userId: Types.ObjectId;
-  day: string; // YYYY-MM-DD (UTC)
+  day: string; // YYYY-MM-DD in Lagos time (WAT), matching the log page's date filters
   activeSeconds: number;
   expiresAt: Date;
 }
