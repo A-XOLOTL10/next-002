@@ -22,7 +22,7 @@
     "dot-env": "^0.0.1",
     "lucide-react": "^1.57.0",
     "mongodb": "^7.7.0",
-    "mongoose": "^9.11.3",
+    "mongoose": "^9.13.5",
     "next": "16.4.4",
     "nodemailer": "^10.2.1",
     "ogl": "^1.0.11",
